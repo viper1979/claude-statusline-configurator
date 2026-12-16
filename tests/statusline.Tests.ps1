@@ -703,21 +703,22 @@ Describe 'Invoke-Main JSON persistence' {
         Set-Content -Path $configPath -Value $config -Encoding UTF8
     }
 
-    It 'writes last-payload.json next to the config file' {
-        $payloadPath = Join-Path $TestDrive 'last-payload.json'
+    It 'writes the payload next to the config file, with the machine name in the file name' {
+        $payloadPath = Join-Path $TestDrive "last-payload.$([Environment]::MachineName).json"
         Invoke-Main -ConfigPath $configPath -InputJson '{"version":"1.0"}'
         Test-Path $payloadPath | Should -Be $true
         Get-Content $payloadPath -Raw | Should -Match '"version"'
+        Join-Path $TestDrive 'last-payload.json' | Should -Not -Exist
     }
 
     It 'does not crash when Set-Content fails — payload directory blocked by a directory at that path' {
-        # Create a DIRECTORY at the location where last-payload.json would be written.
+        # Create a DIRECTORY at the location where the payload file would be written.
         # Set-Content cannot write a file when a directory exists at that path — it throws.
         # The try/catch in Invoke-Main must swallow this error silently.
         $blockedDir = Join-Path $TestDrive 'blocked'
         New-Item -ItemType Directory -Path $blockedDir -Force | Out-Null
-        # Create a DIRECTORY called 'last-payload.json' to block the file write
-        New-Item -ItemType Directory -Path (Join-Path $blockedDir 'last-payload.json') -Force | Out-Null
+        # Create a DIRECTORY with the payload file's name to block the file write
+        New-Item -ItemType Directory -Path (Join-Path $blockedDir "last-payload.$([Environment]::MachineName).json") -Force | Out-Null
         $blockedConfig = Join-Path $blockedDir 'statusline-config.json'
         Set-Content -Path $blockedConfig -Value $config -Encoding UTF8
         { Invoke-Main -ConfigPath $blockedConfig -InputJson '{"version":"1.0"}' } | Should -Not -Throw
@@ -962,9 +963,9 @@ Describe 'Invoke-Main rate-limits enrichment' {
         $result | Should -Match '60%'
     }
 
-    It 'enriches from last-payload.json when stdin lacks rate_limits' {
+    It 'enriches from this machine''s last payload when stdin lacks rate_limits' {
         # Write a last-payload with rate_limits
-        $payloadPath = Join-Path $enrichDir 'last-payload.json'
+        $payloadPath = Join-Path $enrichDir "last-payload.$([Environment]::MachineName).json"
         @{
             rate_limits = @{
                 five_hour = @{ used_percentage = 35 }
@@ -2760,7 +2761,7 @@ Describe 'New-RenderContext' {
         $ctx | Should -BeOfType [hashtable]
         $ctx.KnownKeys        | Should -BeNullOrEmpty
         $ctx.LogNewFields     | Should -BeFalse
-        $ctx.NewFieldsLogPath | Should -Be (Join-Path (Resolve-Path (Join-Path $PSScriptRoot '..')).Path 'statusline-new-fields.log')
+        $ctx.NewFieldsLogPath | Should -Be (Join-Path (Resolve-Path (Join-Path $PSScriptRoot '..')).Path "statusline-new-fields.$([Environment]::MachineName).log")
         $ctx.ThemesMap.Count  | Should -Be 0
         $ctx.ThemeFg          | Should -BeNullOrEmpty
         $ctx.ThemeBg          | Should -BeNullOrEmpty

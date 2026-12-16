@@ -1283,12 +1283,12 @@ function Format-Line {
 .SYNOPSIS
     Resolves rate_limits data from fallback sources when stdin JSON lacks it.
 .DESCRIPTION
-    Fallback chain: last-payload.json → rate-limits-cache.json → request-usage.ps1 plugin.
+    Fallback chain: last-payload.<host>.json → rate-limits-cache.json → request-usage.ps1 plugin.
     Returns the first non-null rate_limits object found, or $null if no source has data.
 .PARAMETER ScriptDir
     Directory where statusline.ps1 resides (used to locate cache and plugin).
 .PARAMETER LastPayloadPath
-    Full path to last-payload.json (already computed by Invoke-Main).
+    Full path to last-payload.<host>.json (already computed by Invoke-Main).
 .OUTPUTS
     PSCustomObject with rate_limits subtree, or $null.
 #>
@@ -1298,7 +1298,7 @@ function Get-RateLimitsData {
         [string]$LastPayloadPath
     )
 
-    # Source 1: last-payload.json (previous invocation's full payload)
+    # Source 1: last-payload.<host>.json (previous invocation's full payload)
     if ($LastPayloadPath -and (Test-Path $LastPayloadPath)) {
         try {
             $lastPayload = Get-Content -Path $LastPayloadPath -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -1413,7 +1413,7 @@ function Compute-DerivedFields {
       PbThresholds      - progressThresholds of the active theme, or the script defaults
       KnownKeys         - config.knownKeys for new_fields_indicator, or $null
       LogNewFields      - [bool] config.logNewFields
-      NewFieldsLogPath  - path of the new-fields log next to the script
+      NewFieldsLogPath  - path of this machine's new-fields log next to the script
       RenderStyle       - 'classic' or 'powerline'
       PowerlineConfig   - config.powerline, or $null
       DeprecationWarned - HashSet[string] of deprecation warnings already written this render
@@ -1460,7 +1460,7 @@ function New-RenderContext {
         PbThresholds      = $pbThresholds
         KnownKeys         = if ($Config.knownKeys) { $Config.knownKeys } else { $null }
         LogNewFields      = [bool]($Config.logNewFields)
-        NewFieldsLogPath  = Join-Path $PSScriptRoot 'statusline-new-fields.log'
+        NewFieldsLogPath  = Join-Path $PSScriptRoot "statusline-new-fields.$([Environment]::MachineName).log"
         RenderStyle       = if ($Config.renderStyle) { "$($Config.renderStyle)" } else { 'classic' }
         PowerlineConfig   = $Config.powerline
         DeprecationWarned = [System.Collections.Generic.HashSet[string]]::new()
@@ -1493,7 +1493,7 @@ function Assert-RenderContext {
 <#
 .SYNOPSIS
     Entry point. Reads config file and input JSON, renders all lines to stdout.
-    Also persists the received payload to last-payload.json (next to the config file)
+    Also persists the received payload to last-payload.<host>.json (next to the config file)
     for field discovery, and builds the Render Context (New-RenderContext) so that
     the new_fields_indicator field type can detect unknown keys within the same call.
 .PARAMETER ConfigPath
@@ -1595,11 +1595,13 @@ function Invoke-Main {
     # $payloadPath is computed before the write so the enrichment block below can use it.
     # The previous file at this path (from the last invocation) serves as a fallback
     # for rate_limits — it is read before we overwrite the file with the current stdin.
-    $payloadPath = Join-Path (Split-Path $ConfigPath -Parent) 'last-payload.json'
+    # The machine name keeps machines that share this folder (e.g. via OneDrive) from
+    # overwriting each other, which would make the sync client create conflict copies.
+    $payloadPath = Join-Path (Split-Path $ConfigPath -Parent) "last-payload.$([Environment]::MachineName).json"
 
     # Enrich rate_limits from fallback sources when stdin JSON lacks them.
     # Mirrors the worktree.branch auto-detection pattern above.
-    # This runs before the payload write so that the previous last-payload.json
+    # This runs before the payload write so that the previous last-payload.<host>.json
     # (which may contain rate_limits from an earlier full invocation) is still intact.
     if (-not (Get-NestedValue $data 'rate_limits')) {
         $scriptDir = $PSScriptRoot
@@ -1612,7 +1614,7 @@ function Invoke-Main {
     # Compute derived fields (e.g., cache_efficiency) from enriched data
     Compute-DerivedFields -Data $data
 
-    # Write enriched $data to last-payload.json so that rate_limits added from fallback
+    # Write enriched $data to last-payload.<host>.json so that rate_limits added from fallback
     # sources (cache, plugin) are preserved for the next invocation's source-1 lookup.
     try {
         $data | ConvertTo-Json -Depth 20 | Set-Content -Path $payloadPath -Encoding UTF8
