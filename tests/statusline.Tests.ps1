@@ -1204,6 +1204,115 @@ Describe 'Compute-DerivedFields' {
         Compute-DerivedFields -Data $data
         $data.context_window.PSObject.Properties['remain_tokens'] | Should -BeNullOrEmpty
     }
+
+    It 'recovers auto_compact_window_size <Window> from <Tokens> tokens at <Pct>%' -ForEach @(
+        @{ Tokens = 344100; Pct = 86; Window = 400000 }   # values reported by /context
+        @{ Tokens = 57964;  Pct = 14; Window = 400000 }   # live payload, Claude Code 2.1.348
+        @{ Tokens = 20000;  Pct = 5;  Window = 400000 }   # early in a session
+        @{ Tokens = 159840; Pct = 64; Window = 250000 }
+        @{ Tokens = 50000;  Pct = 15; Window = 325000 }   # needs the 25k step
+        @{ Tokens = 200000; Pct = 62; Window = 325000 }
+        @{ Tokens = 290000; Pct = 89; Window = 325000 }
+    ) {
+        # Arrange
+        $data = [PSCustomObject]@{
+            context_window = [PSCustomObject]@{
+                context_window_size  = 1000000
+                total_input_tokens   = $Tokens
+                used_percentage      = $Pct
+                remaining_percentage = 100 - $Pct
+            }
+        }
+
+        # Act
+        Compute-DerivedFields -Data $data
+
+        # Assert
+        $data.context_window.auto_compact_window_size | Should -Be $Window
+    }
+
+    # Below this usage a rounded integer percentage fits several window sizes, e.g. 34k tokens
+    # at 10% fit every window from 324k to 358k. Measured worst case: 750k up to 15.5%.
+    It 'recovers window <Window> from 20% usage on' -ForEach @(
+        @{ Window = 250000 }, @{ Window = 325000 }, @{ Window = 350000 }, @{ Window = 400000 },
+        @{ Window = 500000 }, @{ Window = 750000 }, @{ Window = 800000 }
+    ) {
+        # Arrange: Claude Code reports used_percentage as a rounded integer
+        $wrong = foreach ($tokens in ($Window / 5)..($Window * 95 / 100) | Where-Object { $_ % 1000 -eq 0 }) {
+            $pct  = [Math]::Round($tokens * 100 / $Window, [MidpointRounding]::AwayFromZero)
+            $data = [PSCustomObject]@{
+                context_window = [PSCustomObject]@{
+                    context_window_size = 1000000
+                    total_input_tokens  = $tokens
+                    used_percentage     = $pct
+                }
+            }
+
+            # Act
+            Compute-DerivedFields -Data $data
+            if ($data.context_window.auto_compact_window_size -ne $Window) { "$tokens@$pct%" }
+        }
+
+        # Assert
+        $wrong | Should -BeNullOrEmpty
+    }
+
+    It 'falls back to context_window_size when no smaller window fits (<Case>)' -ForEach @(
+        @{ Case = 'percentage refers to the full window'; Tokens = 159840; Pct = 16 }
+        @{ Case = 'percentage rounds to 0';               Tokens = 4000;   Pct = 0 }
+        @{ Case = 'before the first response';            Tokens = 0;      Pct = $null }
+    ) {
+        # Arrange
+        $data = [PSCustomObject]@{
+            context_window = [PSCustomObject]@{
+                context_window_size = 1000000
+                total_input_tokens  = $Tokens
+                used_percentage     = $Pct
+            }
+        }
+
+        # Act
+        Compute-DerivedFields -Data $data
+
+        # Assert
+        $data.context_window.auto_compact_window_size | Should -Be 1000000
+    }
+
+    It 'keeps context_window_size as reported by Claude Code' {
+        # Arrange
+        $data = [PSCustomObject]@{
+            context_window = [PSCustomObject]@{
+                context_window_size = 1000000
+                total_input_tokens  = 344100
+                used_percentage     = 86
+            }
+        }
+
+        # Act
+        Compute-DerivedFields -Data $data
+
+        # Assert
+        $data.context_window.context_window_size | Should -Be 1000000
+    }
+
+    It 'takes used_tokens from total_input_tokens and remain_tokens from the auto-compact window' {
+        # Arrange
+        $data = [PSCustomObject]@{
+            context_window = [PSCustomObject]@{
+                context_window_size  = 1000000
+                total_input_tokens   = 344100
+                used_percentage      = 86
+                remaining_percentage = 14
+            }
+        }
+
+        # Act
+        Compute-DerivedFields -Data $data
+
+        # Assert
+        $data.context_window.used_tokens   | Should -Be 344100
+        $data.context_window.remain_tokens | Should -Be 55900
+    }
 }
 
 Describe 'new_fields_indicator logging' {

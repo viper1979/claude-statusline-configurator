@@ -263,6 +263,13 @@ function ConvertTo-AnsiBg {
 
 $script:AnsiReset      = "$([char]27)[0m"
 
+# Candidate granularities for Get-AutoCompactWindowSize, roundest first. 25k and 5k are
+# needed for windows such as 325k, which 10k steps would recover as 320k or 330k.
+$script:AutoCompactWindowSteps = @(100000, 50000, 25000, 10000, 5000, 1000)
+
+# Claude Code reports used_percentage as a rounded integer: ±0.5 points around the true value.
+$script:PercentageRoundingTolerance = 0.5
+
 # Default progressbar threshold colors. New-RenderContext takes the active theme's
 # thresholds instead when the theme defines any, and Format-Field takes a per-field
 # theme's thresholds over both; Format-ProgressBar falls back to these.
@@ -1355,8 +1362,12 @@ function Get-RateLimitsData {
     General-purpose hook for all derived field computations. Computes:
     - context_window.cache_efficiency = prompt_cache.hit_ratio * 100, falling back to
       cache_read_input_tokens / total_input_tokens * 100 on payloads without prompt_cache
-    - context_window.used_tokens      = context_window_size * used_percentage / 100
-    - context_window.remain_tokens    = context_window_size * remaining_percentage / 100
+    - context_window.auto_compact_window_size = window used_percentage counts against
+      (Get-AutoCompactWindowSize), context_window_size when none is detectable
+    - context_window.used_tokens      = total_input_tokens, falling back to
+      auto_compact_window_size * used_percentage / 100
+    - context_window.remain_tokens    = auto_compact_window_size - total_input_tokens, falling
+      back to auto_compact_window_size * remaining_percentage / 100
     Guards prevent computation when required inputs are null or zero.
 .PARAMETER Data
     PSCustomObject parsed from Claude Code's JSON input (already enriched).
@@ -1383,22 +1394,84 @@ function Compute-DerivedFields {
                                           -NotePropertyValue $efficiency -Force
     }
 
-    # used_tokens = floor(context_window_size * used_percentage / 100)
-    $ctxSize  = Get-NestedValue $Data 'context_window.context_window_size'
-    $usedPct  = Get-NestedValue $Data 'context_window.used_percentage'
-    if ($null -ne $ctxSize -and [double]$ctxSize -gt 0 -and $null -ne $usedPct) {
-        $usedTokens = [math]::Floor([double]$ctxSize * [double]$usedPct / 100)
+    $ctxSize   = Get-NestedValue $Data 'context_window.context_window_size'
+    $usedPct   = Get-NestedValue $Data 'context_window.used_percentage'
+    $remainPct = Get-NestedValue $Data 'context_window.remaining_percentage'
+    $tokens    = Get-NestedValue $Data 'context_window.total_input_tokens'
+    if ($null -eq $ctxSize -or [double]$ctxSize -le 0) { return }
+
+    # The percentages count against this window, so used/remain tokens are based on it.
+    $window = Get-AutoCompactWindowSize -ContextWindowSize $ctxSize -InputTokens $tokens -UsedPercentage $usedPct
+    $Data.context_window | Add-Member -NotePropertyName 'auto_compact_window_size' `
+                                      -NotePropertyValue $window -Force
+
+    # total_input_tokens is the exact context usage; the rounded percentage is only a fallback.
+    $usedTokens = $null
+    if ($null -ne $tokens -and [double]$tokens -gt 0) {
+        $usedTokens = [long]$tokens
+    } elseif ($null -ne $usedPct) {
+        $usedTokens = [math]::Floor([double]$window * [double]$usedPct / 100)
+    }
+    if ($null -ne $usedTokens) {
         $Data.context_window | Add-Member -NotePropertyName 'used_tokens' `
                                           -NotePropertyValue $usedTokens -Force
     }
 
-    # remain_tokens = floor(context_window_size * remaining_percentage / 100)
-    $remainPct = Get-NestedValue $Data 'context_window.remaining_percentage'
-    if ($null -ne $ctxSize -and [double]$ctxSize -gt 0 -and $null -ne $remainPct) {
-        $remainTokens = [math]::Floor([double]$ctxSize * [double]$remainPct / 100)
+    $remainTokens = $null
+    if ($null -ne $tokens -and [double]$tokens -gt 0) {
+        $remainTokens = [math]::Max(0, [long]$window - [long]$tokens)
+    } elseif ($null -ne $remainPct) {
+        $remainTokens = [math]::Floor([double]$window * [double]$remainPct / 100)
+    }
+    if ($null -ne $remainTokens) {
         $Data.context_window | Add-Member -NotePropertyName 'remain_tokens' `
                                           -NotePropertyValue $remainTokens -Force
     }
+}
+
+<#
+.SYNOPSIS
+    Recovers the auto-compact window that used_percentage counts against.
+.DESCRIPTION
+    Since Claude Code 2.1.336 used_percentage is total_input_tokens as a percentage of the
+    auto-compact window, while context_window_size still reports the model's full window.
+    The payload does not contain the auto-compact window, so it is recovered from tokens and
+    percentage. The percentage is a rounded integer, so several sizes may fit it; the roundest
+    one wins. When no smaller window is detectable, context_window_size is returned.
+    Limit: at low usage several sizes fit the rounded percentage and the roundest one may be
+    wrong (e.g. 350k instead of 325k at 10%). From about 16% usage on the result is unique.
+.PARAMETER ContextWindowSize
+    context_window.context_window_size (> 0).
+.PARAMETER InputTokens
+    context_window.total_input_tokens, or $null.
+.PARAMETER UsedPercentage
+    context_window.used_percentage, or $null.
+.OUTPUTS
+    [long] window size in tokens.
+#>
+function Get-AutoCompactWindowSize {
+    param($ContextWindowSize, $InputTokens, $UsedPercentage)
+
+    $fullWindow = [long]$ContextWindowSize
+    if ($null -eq $InputTokens -or $null -eq $UsedPercentage) { return $fullWindow }
+    $tokens = [double]$InputTokens
+    $pct    = [double]$UsedPercentage
+    if ($tokens -le 0 -or $pct -le 0) { return $fullWindow }
+
+    # A percentage of the full window, apart from rounding, means auto-compact is off.
+    $fullWindowPct = $tokens * 100 / $fullWindow
+    if ([Math]::Abs($fullWindowPct - $pct) -le $script:PercentageRoundingTolerance) { return $fullWindow }
+
+    $estimate = $tokens * 100 / $pct
+    foreach ($step in $script:AutoCompactWindowSteps) {
+        $candidate = [long]([Math]::Round($estimate / $step) * $step)
+        if ($candidate -le 0 -or $candidate -ge $fullWindow) { continue }
+        # Claude Code rounds the percentage, so the true window lies within ±0.5 points.
+        if ([Math]::Abs($tokens * 100 / $candidate - $pct) -le $script:PercentageRoundingTolerance) {
+            return $candidate
+        }
+    }
+    return $fullWindow
 }
 
 <#
