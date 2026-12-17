@@ -270,6 +270,9 @@ $script:AutoCompactWindowSteps = @(100000, 50000, 25000, 10000, 5000, 1000)
 # Claude Code reports used_percentage as a rounded integer: ±0.5 points around the true value.
 $script:PercentageRoundingTolerance = 0.5
 
+# Claude Code raises a CLAUDE_CODE_AUTO_COMPACT_WINDOW below this token count to it.
+$script:MinAutoCompactWindow = 100000
+
 # Default progressbar threshold colors. New-RenderContext takes the active theme's
 # thresholds instead when the theme defines any, and Format-Field takes a per-field
 # theme's thresholds over both; Format-ProgressBar falls back to these.
@@ -1435,9 +1438,11 @@ function Compute-DerivedFields {
 .DESCRIPTION
     Since Claude Code 2.1.336 used_percentage is total_input_tokens as a percentage of the
     auto-compact window, while context_window_size still reports the model's full window.
-    The payload does not contain the auto-compact window, so it is recovered from tokens and
-    percentage. The percentage is a rounded integer, so several sizes may fit it; the roundest
-    one wins. When no smaller window is detectable, context_window_size is returned.
+    The payload does not contain the auto-compact window. CLAUDE_CODE_AUTO_COMPACT_WINDOW wins
+    when set (capped at context_window_size), unless tokens and percentage contradict it;
+    otherwise the window is recovered from tokens and percentage. The percentage is a
+    rounded integer, so several sizes may fit it; the roundest one wins. When no smaller
+    window is detectable, context_window_size is returned.
     Limit: at low usage several sizes fit the rounded percentage and the roundest one may be
     wrong (e.g. 350k instead of 325k at 10%). From about 16% usage on the result is unique.
 .PARAMETER ContextWindowSize
@@ -1453,10 +1458,27 @@ function Get-AutoCompactWindowSize {
     param($ContextWindowSize, $InputTokens, $UsedPercentage)
 
     $fullWindow = [long]$ContextWindowSize
-    if ($null -eq $InputTokens -or $null -eq $UsedPercentage) { return $fullWindow }
+
+    $hasMeasurement = $null -ne $InputTokens -and $null -ne $UsedPercentage -and
+                      [double]$InputTokens -gt 0 -and [double]$UsedPercentage -gt 0
+
+    # The configured window is also known right after /clear or a compaction, when there
+    # are no tokens left to recover it from. Claude Code does not always use it, though:
+    # with auto-compact off, or when it raises the window itself (large system prompt,
+    # resumed session), the percentage contradicts it and the measurement wins.
+    $configuredWindow = Get-ConfiguredAutoCompactWindow
+    if ($null -ne $configuredWindow) {
+        $configuredWindow = [Math]::Min($configuredWindow, $fullWindow)
+        if (-not $hasMeasurement) { return $configuredWindow }
+        $configuredPct = [double]$InputTokens * 100 / $configuredWindow
+        if ([Math]::Abs($configuredPct - [double]$UsedPercentage) -le $script:PercentageRoundingTolerance) {
+            return $configuredWindow
+        }
+    }
+
+    if (-not $hasMeasurement) { return $fullWindow }
     $tokens = [double]$InputTokens
     $pct    = [double]$UsedPercentage
-    if ($tokens -le 0 -or $pct -le 0) { return $fullWindow }
 
     # A percentage of the full window, apart from rounding, means auto-compact is off.
     $fullWindowPct = $tokens * 100 / $fullWindow
@@ -1472,6 +1494,34 @@ function Get-AutoCompactWindowSize {
         }
     }
     return $fullWindow
+}
+
+<#
+.SYNOPSIS
+    Reads the auto-compact window from CLAUDE_CODE_AUTO_COMPACT_WINDOW.
+.DESCRIPTION
+    The statusline runs as a child process of Claude Code and inherits its environment,
+    including the env block of settings.json. Accepts a token count with an optional
+    k or m suffix (e.g. 400000, 400k, 1m). Values below 100k are raised to 100k, as
+    Claude Code does. Capping at the model's window is left to the caller.
+.OUTPUTS
+    [long] window size in tokens, or $null when the variable is unset or not a token count.
+#>
+function Get-ConfiguredAutoCompactWindow {
+    $rawValue = $env:CLAUDE_CODE_AUTO_COMPACT_WINDOW
+    if ([string]::IsNullOrWhiteSpace($rawValue)) { return $null }
+
+    # Digits with an optional decimal part and an optional k/m suffix, e.g. "400k" or "1.5m".
+    $match = [regex]::Match($rawValue.Trim(), '^(\d+(?:\.\d+)?)([kKmM]?)$')
+    if (-not $match.Success) { return $null }
+
+    $number     = [double]::Parse($match.Groups[1].Value, [System.Globalization.CultureInfo]::InvariantCulture)
+    $multiplier = switch ($match.Groups[2].Value.ToLowerInvariant()) {
+        'k'     { 1000 }
+        'm'     { 1000000 }
+        default { 1 }
+    }
+    return [long][Math]::Max($number * $multiplier, $script:MinAutoCompactWindow)
 }
 
 <#
