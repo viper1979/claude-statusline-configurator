@@ -1439,9 +1439,9 @@ function Compute-DerivedFields {
     Since Claude Code 2.1.336 used_percentage is total_input_tokens as a percentage of the
     auto-compact window, while context_window_size still reports the model's full window.
     The payload does not contain the auto-compact window. CLAUDE_CODE_AUTO_COMPACT_WINDOW wins
-    when set (capped at context_window_size); otherwise the window is recovered from tokens and
-    percentage. The percentage is a rounded integer, so several sizes may fit it; the roundest
-    one wins. When no smaller window is detectable, context_window_size is returned.
+    when set (capped at context_window_size), unless tokens and percentage contradict it;
+    otherwise the window is recovered from tokens and percentage. The percentage is a
+    rounded integer, so several sizes may fit it; the roundest one wins. When no smaller window is detectable, context_window_size is returned.
     Limit: at low usage several sizes fit the rounded percentage and the roundest one may be
     wrong (e.g. 350k instead of 325k at 10%). From about 16% usage on the result is unique.
 .PARAMETER ContextWindowSize
@@ -1458,15 +1458,26 @@ function Get-AutoCompactWindowSize {
 
     $fullWindow = [long]$ContextWindowSize
 
-    # The configured window is exact and also known right after /clear or a compaction,
-    # when there are no tokens left to recover it from.
-    $configuredWindow = Get-ConfiguredAutoCompactWindow
-    if ($null -ne $configuredWindow) { return [Math]::Min($configuredWindow, $fullWindow) }
+    $hasMeasurement = $null -ne $InputTokens -and $null -ne $UsedPercentage -and
+                      [double]$InputTokens -gt 0 -and [double]$UsedPercentage -gt 0
 
-    if ($null -eq $InputTokens -or $null -eq $UsedPercentage) { return $fullWindow }
+    # The configured window is also known right after /clear or a compaction, when there
+    # are no tokens left to recover it from. Claude Code does not always use it, though:
+    # with auto-compact off, or when it raises the window itself (large system prompt,
+    # resumed session), the percentage contradicts it and the measurement wins.
+    $configuredWindow = Get-ConfiguredAutoCompactWindow
+    if ($null -ne $configuredWindow) {
+        $configuredWindow = [Math]::Min($configuredWindow, $fullWindow)
+        if (-not $hasMeasurement) { return $configuredWindow }
+        $configuredPct = [double]$InputTokens * 100 / $configuredWindow
+        if ([Math]::Abs($configuredPct - [double]$UsedPercentage) -le $script:PercentageRoundingTolerance) {
+            return $configuredWindow
+        }
+    }
+
+    if (-not $hasMeasurement) { return $fullWindow }
     $tokens = [double]$InputTokens
     $pct    = [double]$UsedPercentage
-    if ($tokens -le 0 -or $pct -le 0) { return $fullWindow }
 
     # A percentage of the full window, apart from rounding, means auto-compact is off.
     $fullWindowPct = $tokens * 100 / $fullWindow

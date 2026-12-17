@@ -1325,6 +1325,49 @@ Describe 'Compute-DerivedFields' {
             $data.context_window.auto_compact_window_size | Should -Be $Window
         }
 
+        It 'trusts the payload over the variable when it contradicts it (<Case>)' -ForEach @(
+            @{ Case = 'auto-compact off';                     Tokens = 300000; Pct = 30; Window = 1000000 }
+            @{ Case = 'Claude Code raised the window to 1M'; Tokens = 450000; Pct = 45; Window = 1000000 }
+            @{ Case = 'Claude Code ignored the variable';    Tokens = 200000; Pct = 50; Window = 400000 }
+        ) {
+            # Arrange
+            $env:CLAUDE_CODE_AUTO_COMPACT_WINDOW = '325000'
+            $data = [PSCustomObject]@{
+                context_window = [PSCustomObject]@{
+                    context_window_size = 1000000
+                    total_input_tokens  = $Tokens
+                    used_percentage     = $Pct
+                }
+            }
+
+            # Act
+            Compute-DerivedFields -Data $data
+
+            # Assert
+            $data.context_window.auto_compact_window_size | Should -Be $Window
+        }
+
+        It 'keeps the variable when the payload fits it (<Tokens> tokens at <Pct>%)' -ForEach @(
+            @{ Tokens = 200000; Pct = 62 }   # 61.5 % rounded
+            @{ Tokens = 34000;  Pct = 10 }   # fits several windows, the variable decides
+        ) {
+            # Arrange
+            $env:CLAUDE_CODE_AUTO_COMPACT_WINDOW = '325000'
+            $data = [PSCustomObject]@{
+                context_window = [PSCustomObject]@{
+                    context_window_size = 1000000
+                    total_input_tokens  = $Tokens
+                    used_percentage     = $Pct
+                }
+            }
+
+            # Act
+            Compute-DerivedFields -Data $data
+
+            # Assert
+            $data.context_window.auto_compact_window_size | Should -Be 325000
+        }
+
         It 'falls back to the recovered window when the variable is <Case>' -ForEach @(
             @{ Case = 'empty';   Value = '' }
             @{ Case = 'invalid'; Value = 'abc' }
