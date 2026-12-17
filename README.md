@@ -47,7 +47,12 @@ and the `new_fields_indicator` reports every field missing from it as new.
 ## Context window
 
 Since Claude Code 2.1.336, `used_percentage` counts against the auto-compact window, while
-`context_window_size` reports the model's full window. The derived field
+`context_window_size` reports the model's full window. Unless you set a window yourself, Claude Code
+uses `auto`, a size Anthropic tunes per model: on current models with a 1M context window that is
+400K, and compaction starts at about 367K. So a 1M model shows `400K` here, not `1M`. See
+[Context window and auto-compaction](https://code.claude.com/docs/en/model-config.md#context-window-and-auto-compaction)
+for how to change it (`/autocompact`, `--autocompact`, `autoCompactWindow`,
+`CLAUDE_CODE_AUTO_COMPACT_WINDOW`). The derived field
 `context_window.auto_compact_window_size` holds the auto-compact window; use it as the maximum
 next to `used_tokens` (e.g. `CTX: 139K/400K`).
 
