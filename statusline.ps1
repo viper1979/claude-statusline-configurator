@@ -1,4 +1,4 @@
-﻿# statusline.ps1 — Claude Code custom status line
+# statusline.ps1 — Claude Code custom status line
 # Claude Code pipes the session JSON to stdin.
 # Reads statusline-config.json from the same directory as this script.
 
@@ -1293,68 +1293,25 @@ function Format-Line {
 .SYNOPSIS
     Resolves rate_limits data from fallback sources when stdin JSON lacks it.
 .DESCRIPTION
-    Fallback chain: last-payload.<host>.json → rate-limits-cache.json → request-usage.ps1 plugin.
-    Returns the first non-null rate_limits object found, or $null if no source has data.
-.PARAMETER ScriptDir
-    Directory where statusline.ps1 resides (used to locate cache and plugin).
+    Falls back to the rate_limits of the previous payload (last-payload.<host>.json). Claude Code
+    sends rate_limits only to subscribers and only after a session's first response, so the
+    previous payload bridges the start of a session.
 .PARAMETER LastPayloadPath
     Full path to last-payload.<host>.json (already computed by Invoke-Main).
 .OUTPUTS
     PSCustomObject with rate_limits subtree, or $null.
 #>
 function Get-RateLimitsData {
-    param(
-        [string]$ScriptDir,        # Used to locate rate-limits-cache.json and the request-usage.ps1 plugin
-        [string]$LastPayloadPath
-    )
+    param([string]$LastPayloadPath)
 
-    # Source 1: last-payload.<host>.json (previous invocation's full payload)
-    if ($LastPayloadPath -and (Test-Path $LastPayloadPath)) {
-        try {
-            $lastPayload = Get-Content -Path $LastPayloadPath -Raw -Encoding UTF8 | ConvertFrom-Json
-            if ($lastPayload.rate_limits) {
-                return $lastPayload.rate_limits
-            }
-        } catch {
-            # Corrupted file — fall through to next source
-        }
+    if (-not $LastPayloadPath -or -not (Test-Path $LastPayloadPath)) { return $null }
+    try {
+        $lastPayload = Get-Content -Path $LastPayloadPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        return $lastPayload.rate_limits
+    } catch [System.ArgumentException] {
+        # Corrupted or truncated JSON (e.g. a write interrupted mid-file): no fallback data.
+        return $null
     }
-
-    # Source 2: rate-limits-cache.json (written by request-usage.ps1 plugin)
-    $cachePath = Join-Path $ScriptDir 'rate-limits-cache.json'
-    if (Test-Path $cachePath) {
-        try {
-            $cacheData = Get-Content -Path $cachePath -Raw -Encoding UTF8 | ConvertFrom-Json
-            if ($cacheData.rate_limits) {
-                return $cacheData.rate_limits
-            }
-        } catch {
-            # Corrupted cache — fall through to next source
-        }
-    }
-
-    # Source 3: request-usage.ps1 plugin (calls OAuth API, writes cache)
-    $pluginPath = Join-Path $ScriptDir 'request-usage.ps1'
-    if (Test-Path $pluginPath) {
-        try {
-            & $pluginPath
-        } catch {
-            # Plugin failed — fall through
-        }
-        # Re-read cache (plugin writes rate-limits-cache.json on success)
-        if (Test-Path $cachePath) {
-            try {
-                $cacheData = Get-Content -Path $cachePath -Raw -Encoding UTF8 | ConvertFrom-Json
-                if ($cacheData.rate_limits) {
-                    return $cacheData.rate_limits
-                }
-            } catch {
-                # Corrupted cache after plugin run — give up
-            }
-        }
-    }
-
-    return $null
 }
 
 
@@ -1722,13 +1679,12 @@ function Invoke-Main {
     # overwriting each other, which would make the sync client create conflict copies.
     $payloadPath = Join-Path (Split-Path $ConfigPath -Parent) "last-payload.$([Environment]::MachineName).json"
 
-    # Enrich rate_limits from fallback sources when stdin JSON lacks them.
+    # Enrich rate_limits from the previous payload when stdin JSON lacks them.
     # Mirrors the worktree.branch auto-detection pattern above.
     # This runs before the payload write so that the previous last-payload.<host>.json
     # (which may contain rate_limits from an earlier full invocation) is still intact.
     if (-not (Get-NestedValue $data 'rate_limits')) {
-        $scriptDir = $PSScriptRoot
-        $rateLimits = Get-RateLimitsData -ScriptDir $scriptDir -LastPayloadPath $payloadPath
+        $rateLimits = Get-RateLimitsData -LastPayloadPath $payloadPath
         if ($rateLimits) {
             $data | Add-Member -NotePropertyName 'rate_limits' -NotePropertyValue $rateLimits -Force
         }
@@ -1737,8 +1693,8 @@ function Invoke-Main {
     # Compute derived fields (e.g., cache_efficiency) from enriched data
     Compute-DerivedFields -Data $data
 
-    # Write enriched $data to last-payload.<host>.json so that rate_limits added from fallback
-    # sources (cache, plugin) are preserved for the next invocation's source-1 lookup.
+    # Write enriched $data to last-payload.<host>.json so that rate_limits carried over from
+    # the previous payload are preserved for the next invocation's lookup.
     try {
         $data | ConvertTo-Json -Depth 20 | Set-Content -Path $payloadPath -Encoding UTF8
     } catch {
