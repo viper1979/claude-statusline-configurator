@@ -48,9 +48,20 @@ and the `new_fields_indicator` reports every field missing from it as new.
 
 Since Claude Code 2.1.336, `used_percentage` counts against the auto-compact window, while
 `context_window_size` reports the model's full window. The derived field
-`context_window.auto_compact_window_size` recovers the auto-compact window; use it as the maximum
-next to `used_tokens` (e.g. `CTX: 139K/400K`). Below about 16% usage the rounded percentage can fit
-several window sizes, so the value may settle only as the session grows.
+`context_window.auto_compact_window_size` holds the auto-compact window; use it as the maximum
+next to `used_tokens` (e.g. `CTX: 139K/400K`).
+
+- If `CLAUDE_CODE_AUTO_COMPACT_WINDOW` is set (e.g. `400000` or `400k`), its value is used, capped at
+  the model's window. This also covers the moment right after `/clear` or a compaction, when there
+  are no tokens to work from yet.
+- Otherwise the window is recovered from `total_input_tokens` and `used_percentage`. Right after
+  `/clear` it shows the full window until the first response. Below about 16% usage the rounded
+  percentage can fit several window sizes, so the value may settle only as the session grows.
+- If the payload contradicts the variable (auto-compact off, or Claude Code raised the window
+  itself), the recovered value wins.
+
+The window set with `/autocompact` or `autoCompactWindow` in `settings.json` is not read; only the
+environment variable is.
 
 ## Rate limits
 
