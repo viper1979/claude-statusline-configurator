@@ -856,7 +856,7 @@ Describe 'Get-RateLimitsData' {
     It 'returns $null when no source has data' {
         $emptyDir = Join-Path $TestDrive 'empty'
         New-Item -ItemType Directory -Path $emptyDir -Force | Out-Null
-        $result = Get-RateLimitsData -ScriptDir $emptyDir -LastPayloadPath (Join-Path $emptyDir 'nonexistent.json')
+        $result = Get-RateLimitsData -LastPayloadPath (Join-Path $emptyDir 'nonexistent.json')
         $result | Should -BeNullOrEmpty
     }
 
@@ -869,7 +869,7 @@ Describe 'Get-RateLimitsData' {
                 seven_day = @{ used_percentage = 18; resets_at = 1744567890 }
             }
         } | ConvertTo-Json -Depth 5 | Set-Content -Path $payloadPath -Encoding UTF8
-        $result = Get-RateLimitsData -ScriptDir $testDir -LastPayloadPath $payloadPath
+        $result = Get-RateLimitsData -LastPayloadPath $payloadPath
         $result.five_hour.used_percentage | Should -Be 42
         $result.seven_day.used_percentage | Should -Be 18
     }
@@ -879,58 +879,29 @@ Describe 'Get-RateLimitsData' {
         @{ version = '1.0' } | ConvertTo-Json | Set-Content -Path $payloadNoRL -Encoding UTF8
         $noCacheDir = Join-Path $TestDrive 'nocache'
         New-Item -ItemType Directory -Path $noCacheDir -Force | Out-Null
-        $result = Get-RateLimitsData -ScriptDir $noCacheDir -LastPayloadPath $payloadNoRL
+        $result = Get-RateLimitsData -LastPayloadPath $payloadNoRL
         $result | Should -BeNullOrEmpty
     }
 
-    It 'reads rate_limits from rate-limits-cache.json when last-payload lacks them' {
-        # last-payload without rate_limits
-        $payloadNoRL = Join-Path $testDir 'payload-cache-test.json'
-        @{ version = '1.0' } | ConvertTo-Json | Set-Content -Path $payloadNoRL -Encoding UTF8
-        # Cache file with rate_limits
-        $cachePath = Join-Path $testDir 'rate-limits-cache.json'
+    It 'ignores a leftover rate-limits-cache.json and request-usage.ps1 plugin' {
+        # Arrange: both were written by the removed OAuth plugin
+        $leftoverDir = Join-Path $TestDrive 'leftover'
+        New-Item -ItemType Directory -Path $leftoverDir -Force | Out-Null
         @{
-            rate_limits = @{
-                five_hour = @{ used_percentage = 55; resets_at = 1744200000 }
-                seven_day = @{ used_percentage = 30; resets_at = 1744600000 }
-            }
-        } | ConvertTo-Json -Depth 5 | Set-Content -Path $cachePath -Encoding UTF8
-        $result = Get-RateLimitsData -ScriptDir $testDir -LastPayloadPath $payloadNoRL
-        $result.five_hour.used_percentage | Should -Be 55
-        $result.seven_day.used_percentage | Should -Be 30
-    }
-
-    It 'calls request-usage.ps1 plugin when no other source has data and reads cache afterward' {
-        $pluginDir = Join-Path $TestDrive 'plugin-test'
-        New-Item -ItemType Directory -Path $pluginDir -Force | Out-Null
-        # No last-payload, no cache — plugin should be called
-        # Create a fake plugin that writes a cache file
-        $pluginPath = Join-Path $pluginDir 'request-usage.ps1'
-        $cacheDest  = Join-Path $pluginDir 'rate-limits-cache.json'
-        @"
-@{
-    rate_limits = @{
-        five_hour = @{ used_percentage = 77; resets_at = 1744300000 }
-        seven_day = @{ used_percentage = 25; resets_at = 1744700000 }
-    }
-} | ConvertTo-Json -Depth 5 | Set-Content -Path '$($cacheDest -replace "'","''")' -Encoding UTF8
-"@ | Set-Content -Path $pluginPath -Encoding UTF8
-
-        $emptyPayload = Join-Path $pluginDir 'last-payload.json'
+            rate_limits = @{ five_hour = @{ used_percentage = 9200; resets_at = 1744200000 } }
+        } | ConvertTo-Json -Depth 5 | Set-Content -Path (Join-Path $leftoverDir 'rate-limits-cache.json') -Encoding UTF8
+        $pluginMarker = Join-Path $leftoverDir 'plugin-ran.txt'
+        "Set-Content -Path '$($pluginMarker -replace "'","''")' -Value 'ran'" |
+            Set-Content -Path (Join-Path $leftoverDir 'request-usage.ps1') -Encoding UTF8
+        $emptyPayload = Join-Path $leftoverDir 'last-payload.json'
         @{ version = '1.0' } | ConvertTo-Json | Set-Content -Path $emptyPayload -Encoding UTF8
 
-        $result = Get-RateLimitsData -ScriptDir $pluginDir -LastPayloadPath $emptyPayload
-        $result.five_hour.used_percentage | Should -Be 77
-        $result.seven_day.used_percentage | Should -Be 25
-    }
+        # Act
+        $result = Get-RateLimitsData -LastPayloadPath $emptyPayload
 
-    It 'returns $null when plugin does not exist and no other source has data' {
-        $noPluginDir = Join-Path $TestDrive 'no-plugin'
-        New-Item -ItemType Directory -Path $noPluginDir -Force | Out-Null
-        $emptyPayload = Join-Path $noPluginDir 'last-payload.json'
-        @{ version = '1.0' } | ConvertTo-Json | Set-Content -Path $emptyPayload -Encoding UTF8
-        $result = Get-RateLimitsData -ScriptDir $noPluginDir -LastPayloadPath $emptyPayload
+        # Assert
         $result | Should -BeNullOrEmpty
+        $pluginMarker | Should -Not -Exist
     }
 }
 

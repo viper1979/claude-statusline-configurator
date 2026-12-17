@@ -69,8 +69,9 @@ Claude Code reports the 5-hour and 7-day usage itself, but only for claude.ai Pr
 subscribers and only after the first response of a session. Before that, the status line shows the
 values from the previous payload.
 
-`request-usage.ps1` is a legacy plugin that fetched these values from the OAuth API before Claude Code
-reported them. It is not needed and not recommended.
+Earlier versions shipped a `request-usage.ps1` plugin that fetched these values from the OAuth API.
+It has been removed; a leftover `request-usage.ps1` or `rate-limits-cache.json` in `~/.claude/` is
+ignored and can be deleted.
 
 ## Files created at runtime
 
