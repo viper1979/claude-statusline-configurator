@@ -1441,7 +1441,8 @@ function Compute-DerivedFields {
     The payload does not contain the auto-compact window. CLAUDE_CODE_AUTO_COMPACT_WINDOW wins
     when set (capped at context_window_size), unless tokens and percentage contradict it;
     otherwise the window is recovered from tokens and percentage. The percentage is a
-    rounded integer, so several sizes may fit it; the roundest one wins. When no smaller window is detectable, context_window_size is returned.
+    rounded integer, so several sizes may fit it; the roundest one wins. When no smaller
+    window is detectable, context_window_size is returned.
     Limit: at low usage several sizes fit the rounded percentage and the roundest one may be
     wrong (e.g. 350k instead of 325k at 10%). From about 16% usage on the result is unique.
 .PARAMETER ContextWindowSize
