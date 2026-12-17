@@ -1,4 +1,4 @@
-# statusline.ps1 — Claude Code custom status line
+﻿# statusline.ps1 — Claude Code custom status line
 # Claude Code pipes the session JSON to stdin.
 # Reads statusline-config.json from the same directory as this script.
 
@@ -1291,7 +1291,7 @@ function Format-Line {
 
 <#
 .SYNOPSIS
-    Resolves rate_limits data from fallback sources when stdin JSON lacks it.
+    Resolves rate_limits data from the previous payload when stdin JSON lacks it.
 .DESCRIPTION
     Falls back to the rate_limits of the previous payload (last-payload.<host>.json). Claude Code
     sends rate_limits only to subscribers and only after a session's first response, so the
