@@ -1278,6 +1278,75 @@ Describe 'Compute-DerivedFields' {
         $data.context_window.auto_compact_window_size | Should -Be 1000000
     }
 
+    Context 'with CLAUDE_CODE_AUTO_COMPACT_WINDOW set' {
+        BeforeEach { $script:savedAutoCompactWindow = $env:CLAUDE_CODE_AUTO_COMPACT_WINDOW }
+        AfterEach  { $env:CLAUDE_CODE_AUTO_COMPACT_WINDOW = $script:savedAutoCompactWindow }
+
+        It 'uses the variable when nothing is left to recover the window from (<Case>)' -ForEach @(
+            @{ Case = 'after /clear';                        Tokens = 0;     Pct = $null }
+            @{ Case = 'after compaction, percentage is 0';   Tokens = 1500;  Pct = 0 }
+            @{ Case = 'low usage would guess another size';  Tokens = 34000; Pct = 10 }
+        ) {
+            # Arrange
+            $env:CLAUDE_CODE_AUTO_COMPACT_WINDOW = '325000'
+            $data = [PSCustomObject]@{
+                context_window = [PSCustomObject]@{
+                    context_window_size = 1000000
+                    total_input_tokens  = $Tokens
+                    used_percentage     = $Pct
+                }
+            }
+
+            # Act
+            Compute-DerivedFields -Data $data
+
+            # Assert
+            $data.context_window.auto_compact_window_size | Should -Be 325000
+        }
+
+        It 'reads <Value> as <Window> tokens' -ForEach @(
+            @{ Value = '400k';    Window = 400000 }
+            @{ Value = '400K';    Window = 400000 }
+            @{ Value = ' 250000 '; Window = 250000 }
+            @{ Value = '1m';      Window = 1000000 }
+            @{ Value = '50000';   Window = 100000 }    # Claude Code raises values below 100k to 100k
+            @{ Value = '2000000'; Window = 1000000 }   # capped at the model's context window
+        ) {
+            # Arrange
+            $env:CLAUDE_CODE_AUTO_COMPACT_WINDOW = $Value
+            $data = [PSCustomObject]@{
+                context_window = [PSCustomObject]@{ context_window_size = 1000000; total_input_tokens = 0 }
+            }
+
+            # Act
+            Compute-DerivedFields -Data $data
+
+            # Assert
+            $data.context_window.auto_compact_window_size | Should -Be $Window
+        }
+
+        It 'falls back to the recovered window when the variable is <Case>' -ForEach @(
+            @{ Case = 'empty';   Value = '' }
+            @{ Case = 'invalid'; Value = 'abc' }
+        ) {
+            # Arrange
+            $env:CLAUDE_CODE_AUTO_COMPACT_WINDOW = $Value
+            $data = [PSCustomObject]@{
+                context_window = [PSCustomObject]@{
+                    context_window_size = 1000000
+                    total_input_tokens  = 344100
+                    used_percentage     = 86
+                }
+            }
+
+            # Act
+            Compute-DerivedFields -Data $data
+
+            # Assert
+            $data.context_window.auto_compact_window_size | Should -Be 400000
+        }
+    }
+
     It 'keeps context_window_size as reported by Claude Code' {
         # Arrange
         $data = [PSCustomObject]@{
